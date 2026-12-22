@@ -1,10 +1,23 @@
 #!/bin/bash
 
-function handler() {
-    echo "Processing the Ctrl+C, trying to kill ssh agent"
-    ssh-agent -k
+# ssh-add never reads ~/.ssh/config, so ask ssh which key it uses for the host.
+# Other keys stay out, because a build step with an ssh mount can use every key
+# in the agent.
+function add_host_key() {
+    local keys=()
+    local key
 
-    exit 1
+    while read -r key; do
+        key="${key/#\~/${HOME}}"
+
+        if [[ -f ${key} ]]; then
+            keys+=("${key}")
+        fi
+    done < <(ssh -T -G -- "${SSH_HOST}" | sed -n 's/^identityfile //p')
+
+    if [[ ${#keys[@]} -gt 0 ]]; then
+        ssh-add "${keys[@]}"
+    fi
 }
 
 function HELP() {
@@ -22,6 +35,8 @@ function HELP() {
     echo -e "    \tSpecific version by <VERSION>. Default: \"latest\"."
     echo -e "    \033[92m--ssh\033[0m"
     echo -e "    \tEstablish SSH agent."
+    echo -e "    \033[92m--ssh-host <HOST>\033[0m"
+    echo -e "    \tSpecific SSH key for --ssh by <HOST> in ~/.ssh/config. Default: default keys in ~/.ssh."
     echo -e "    \033[92m--compose\033[0m"
     echo -e "    \tUse docker compose."
     echo -e "    \033[92m-h, --help\033[0m"
@@ -29,6 +44,7 @@ function HELP() {
 }
 
 SSH=0
+SSH_HOST=""
 COMPOSE=0
 
 while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
@@ -62,6 +78,12 @@ while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
 
         shift
         ;;
+    --ssh-host)
+        SSH_HOST=$2
+
+        shift
+        shift
+        ;;
     --compose)
         COMPOSE=1
 
@@ -79,6 +101,13 @@ done
 
 if [[ "$1" == '--' ]]; then
     shift
+fi
+
+if [[ -n ${SSH_HOST} && ${SSH} == 0 ]]; then
+    echo -e "\033[91mOption --ssh-host needs --ssh.\033[0m"
+    echo -e "Please check [-h|--help] for more details."
+
+    exit 1
 fi
 
 if [[ -z ${ID} ]]; then
@@ -100,17 +129,30 @@ if [[ -z ${VERSION} ]]; then
 fi
 
 if [[ ${SSH} == 1 ]]; then
-    trap handler SIGINT
+    eval $(ssh-agent)
 
-    eval $(ssh-agent) && ssh-add
+    trap 'ssh-agent -k > /dev/null' EXIT
+
+    if [[ -z ${SSH_HOST} ]]; then
+        ssh-add
+
+        HINT="Please add --ssh-host <HOST> to use a key in ~/.ssh/config."
+    else
+        add_host_key
+
+        HINT="Please check IdentityFile for ${SSH_HOST} in ~/.ssh/config."
+    fi
+
+    if ! ssh-add -l > /dev/null; then
+        echo -e "\033[91mNo SSH key added.\033[0m"
+        echo -e "${HINT}"
+
+        exit 1
+    fi
 fi
 
 if [[ ${COMPOSE} == 1 ]]; then
     ID=${ID} PROJECT=${PROJECT} VERSION=${VERSION} bash -c "docker compose $*"
 else
     ID=${ID} PROJECT=${PROJECT} VERSION=${VERSION} bash -c "docker $*"
-fi
-
-if [[ ${SSH} == 1 ]]; then
-    ssh-agent -k
 fi
