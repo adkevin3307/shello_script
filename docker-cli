@@ -1,26 +1,12 @@
 #!/bin/bash
 
-# ssh-add never reads ~/.ssh/config, so ask ssh which key it uses for the host.
-# Other keys stay out, because a build step with an ssh mount can use every key
-# in the agent.
-function add_host_key() {
-    local keys=()
-    local key
-
-    while read -r key; do
-        key="${key/#\~/${HOME}}"
-
-        if [[ -f ${key} ]]; then
-            keys+=("${key}")
-        fi
-    done < <(ssh -T -G -- "${SSH_HOST}" | sed -n 's/^identityfile //p')
-
-    if [[ ${#keys[@]} -gt 0 ]]; then
-        ssh-add "${keys[@]}"
-    fi
+function handler()
+{
+    ssh-agent -k > /dev/null
 }
 
-function HELP() {
+function HELP()
+{
     echo -e "Manipulate Docker image & container."
     echo -e ""
     echo -e "\033[93mUSAGE:\033[0m"
@@ -43,116 +29,146 @@ function HELP() {
     echo -e "    \tPrint this help message."
 }
 
+function prompt_error()
+{
+    MESSAGE=$1
+    HINT=$2
+
+    echo -e "\033[91m$MESSAGE\033[0m"
+    echo -e "$HINT"
+}
+
+function add_host_key()
+{
+    SSH_HOST=$1
+    KEYS=()
+
+    while read -r KEY; do
+        KEY=${KEY/#\~/$HOME}
+
+        if [[ -f $KEY ]]; then
+            KEYS+=("$KEY")
+        fi
+    done < <(ssh -T -G -- "$SSH_HOST" | sed -n 's/^identityfile //p')
+
+    if [[ ${#KEYS[@]} -gt 0 ]]; then
+        ssh-add "${KEYS[@]}"
+    fi
+}
+
+function establish_agent()
+{
+    SSH_HOST=$1
+
+    eval $(ssh-agent)
+    trap handler EXIT
+
+    if [[ -z $SSH_HOST ]]; then
+        HINT="Please add --ssh-host <HOST> to use a key in ~/.ssh/config."
+
+        ssh-add
+    else
+        HINT="Please check IdentityFile for $SSH_HOST in ~/.ssh/config."
+
+        add_host_key "$SSH_HOST"
+    fi
+
+    if ! ssh-add -l > /dev/null; then
+        prompt_error "No SSH key added." "$HINT"
+
+        exit 1
+    fi
+}
+
 SSH=0
 SSH_HOST=""
 COMPOSE=0
 
-while [[ "$1" =~ ^- && ! "$1" == "--" ]]; do
+while [[ $# -gt 0 && $1 =~ ^- && ! $1 == "--" ]]; do
     case $1 in
-    -h | --help)
-        HELP
+        -h | --help)
+            HELP
 
-        exit 0
+            exit 0
 
-        ;;
-    --id)
-        ID=$2
+            ;;
+        --id)
+            ID=$2
 
-        shift
-        shift
-        ;;
-    --project)
-        PROJECT=$2
+            shift
+            shift
+            ;;
+        --project)
+            PROJECT=$2
 
-        shift
-        shift
-        ;;
-    --version)
-        VERSION=$2
+            shift
+            shift
+            ;;
+        --version)
+            VERSION=$2
 
-        shift
-        shift
-        ;;
-    --ssh)
-        SSH=1
+            shift
+            shift
+            ;;
+        --ssh)
+            SSH=1
 
-        shift
-        ;;
-    --ssh-host)
-        SSH_HOST=$2
+            shift
+            ;;
+        --ssh-host)
+            SSH_HOST=$2
 
-        shift
-        shift
-        ;;
-    --compose)
-        COMPOSE=1
+            shift
+            shift
+            ;;
+        --compose)
+            COMPOSE=1
 
-        shift
-        ;;
-    *)
-        echo -e "\033[91mOption $1 not found.\033[0m"
-        echo -e "Please check [-h|--help] for more details."
+            shift
+            ;;
+        *)
+            prompt_error "Option $1 not found." "Please check [-h|--help] for more details."
 
-        exit 1
+            exit 1
 
-        ;;
+            ;;
     esac
 done
 
-if [[ "$1" == '--' ]]; then
+if [[ $1 == "--" ]]; then
     shift
 fi
 
-if [[ -n ${SSH_HOST} && ${SSH} == 0 ]]; then
-    echo -e "\033[91mOption --ssh-host needs --ssh.\033[0m"
-    echo -e "Please check [-h|--help] for more details."
+if [[ -z $ID ]]; then
+    ID=$(id -un)
+
+    echo "Set default id to $ID ..."
+fi
+
+if [[ -z $PROJECT ]]; then
+    PROJECT="project"
+
+    echo "Set default project to $PROJECT ..."
+fi
+
+if [[ -z $VERSION ]]; then
+    VERSION="latest"
+
+    echo "Set default version to $VERSION ..."
+fi
+
+if [[ -n $SSH_HOST && $SSH == 0 ]]; then
+    prompt_error "Option --ssh-host needs --ssh." "Please check [-h|--help] for more details."
 
     exit 1
 fi
 
-if [[ -z ${ID} ]]; then
-    ID="$(id -un)"
-
-    echo "Set default id to ${ID} ..."
+if [[ $SSH == 1 ]]; then
+    establish_agent "$SSH_HOST"
 fi
 
-if [[ -z ${PROJECT} ]]; then
-    PROJECT="project"
-
-    echo "Set default project to ${PROJECT} ..."
-fi
-
-if [[ -z ${VERSION} ]]; then
-    VERSION="latest"
-
-    echo "Set default version to ${VERSION} ..."
-fi
-
-if [[ ${SSH} == 1 ]]; then
-    eval $(ssh-agent)
-
-    trap 'ssh-agent -k > /dev/null' EXIT
-
-    if [[ -z ${SSH_HOST} ]]; then
-        ssh-add
-
-        HINT="Please add --ssh-host <HOST> to use a key in ~/.ssh/config."
-    else
-        add_host_key
-
-        HINT="Please check IdentityFile for ${SSH_HOST} in ~/.ssh/config."
-    fi
-
-    if ! ssh-add -l > /dev/null; then
-        echo -e "\033[91mNo SSH key added.\033[0m"
-        echo -e "${HINT}"
-
-        exit 1
-    fi
-fi
-
-if [[ ${COMPOSE} == 1 ]]; then
-    ID=${ID} PROJECT=${PROJECT} VERSION=${VERSION} bash -c "docker compose $*"
+if [[ $COMPOSE == 1 ]]; then
+    ID=$ID PROJECT=$PROJECT VERSION=$VERSION bash -c "docker compose $*"
 else
-    ID=${ID} PROJECT=${PROJECT} VERSION=${VERSION} bash -c "docker $*"
+    ID=$ID PROJECT=$PROJECT VERSION=$VERSION bash -c "docker $*"
 fi
