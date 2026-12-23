@@ -22,7 +22,7 @@ function HELP()
     echo -e "    \033[92m--ssh\033[0m"
     echo -e "    \tEstablish SSH agent."
     echo -e "    \033[92m--ssh-host <HOST>\033[0m"
-    echo -e "    \tSpecific SSH key for --ssh by <HOST> in ~/.ssh/config. Default: default keys in ~/.ssh."
+    echo -e "    \tSpecific SSH key for --ssh by <HOST> in ~/.ssh/config. Repeat for more hosts. Default: default keys in ~/.ssh."
     echo -e "    \033[92m--compose\033[0m"
     echo -e "    \tUse docker compose."
     echo -e "    \033[92m-h, --help\033[0m"
@@ -38,50 +38,56 @@ function prompt_error()
     echo -e "$HINT"
 }
 
-function add_host_key()
+function add_default_key()
 {
-    SSH_HOST=$1
-    KEYS=()
-
-    while read -r KEY; do
-        KEY=${KEY/#\~/$HOME}
-
-        if [[ -f $KEY ]]; then
-            KEYS+=("$KEY")
-        fi
-    done < <(ssh -T -G -- "$SSH_HOST" | sed -n 's/^identityfile //p')
-
-    if [[ ${#KEYS[@]} -gt 0 ]]; then
-        ssh-add "${KEYS[@]}"
-    fi
-}
-
-function establish_agent()
-{
-    SSH_HOST=$1
-
-    eval $(ssh-agent)
-    trap handler EXIT
-
-    if [[ -z $SSH_HOST ]]; then
-        HINT="Please add --ssh-host <HOST> to use a key in ~/.ssh/config."
-
-        ssh-add
-    else
-        HINT="Please check IdentityFile for $SSH_HOST in ~/.ssh/config."
-
-        add_host_key "$SSH_HOST"
-    fi
+    ssh-add
 
     if ! ssh-add -l > /dev/null; then
-        prompt_error "No SSH key added." "$HINT"
+        prompt_error "No SSH key added." "Please add --ssh-host <HOST> to use a key in ~/.ssh/config."
 
         exit 1
     fi
 }
 
+function add_host_key()
+{
+    SSH_HOST=$1
+    KEYS=()
+    ADDED=0
+
+    while read -r KEY; do
+        KEYS+=("${KEY/#\~/$HOME}")
+    done < <(ssh -T -G -- "$SSH_HOST" | sed -n 's/^identityfile //p')
+
+    for KEY in "${KEYS[@]}"; do
+        if [[ -f $KEY ]] && ssh-add "$KEY"; then
+            ADDED=1
+        fi
+    done
+
+    if [[ $ADDED == 0 ]]; then
+        prompt_error "No SSH key added for $SSH_HOST." "Please check IdentityFile for $SSH_HOST in ~/.ssh/config."
+
+        exit 1
+    fi
+}
+
+function establish_agent()
+{
+    eval $(ssh-agent)
+    trap handler EXIT
+
+    if [[ $# -eq 0 ]]; then
+        add_default_key
+    fi
+
+    for SSH_HOST in "$@"; do
+        add_host_key "$SSH_HOST"
+    done
+}
+
 SSH=0
-SSH_HOST=""
+SSH_HOSTS=()
 COMPOSE=0
 
 while [[ $# -gt 0 && $1 =~ ^- && ! $1 == "--" ]]; do
@@ -116,7 +122,9 @@ while [[ $# -gt 0 && $1 =~ ^- && ! $1 == "--" ]]; do
             shift
             ;;
         --ssh-host)
-            SSH_HOST=$2
+            if [[ -n $2 ]]; then
+                SSH_HOSTS+=("$2")
+            fi
 
             shift
             shift
@@ -157,14 +165,14 @@ if [[ -z $VERSION ]]; then
     echo "Set default version to $VERSION ..."
 fi
 
-if [[ -n $SSH_HOST && $SSH == 0 ]]; then
+if [[ ${#SSH_HOSTS[@]} -gt 0 && $SSH == 0 ]]; then
     prompt_error "Option --ssh-host needs --ssh." "Please check [-h|--help] for more details."
 
     exit 1
 fi
 
 if [[ $SSH == 1 ]]; then
-    establish_agent "$SSH_HOST"
+    establish_agent "${SSH_HOSTS[@]}"
 fi
 
 if [[ $COMPOSE == 1 ]]; then
